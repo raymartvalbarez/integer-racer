@@ -30,14 +30,14 @@
     /(?:\?|&)(?:demo|test)=1(?:&|$)/.test(location.search || '') ||
     location.hash === '#demo';
 
-  const SESSION_LABEL = 'ADM Activity · Nov. 25, 2026';
+  const SESSION_LABEL = 'ADM Activity · Dec. 8, 2026';
   const SESSION_DATE = 'Nov. 25, 2026';
   const SESSION_ISO = '2026-11-25';
   const SESSION_KEY = 'nov25';
   // Nov 25 scored play uses the nov25 namespace. The nov18 and earlier namespaces are read-only for leaderboards.
-  // Window (Asia/Manila): Nov 25, 2026 12:00 AM through Nov 25, 2026 11:59 PM. Demo always works. 1-try rule unchanged.
+  // Window (Asia/Manila): Nov 25, 2026 12:00 AM through Dec 8, 2026 11:59 PM (reopened Dec 8, same nov25 namespace, so used tries stay used). Demo always works. 1-try rule unchanged.
   const OPEN_FROM_MS = Date.parse('2026-11-25T00:00:00+08:00');
-  const OPEN_UNTIL_MS = Date.parse('2026-11-25T23:59:59.999+08:00');
+  const OPEN_UNTIL_MS = Date.parse('2026-12-08T23:59:59.999+08:00');
   function isSessionOpen() {
     var now = Date.now();
     return now >= OPEN_FROM_MS && now <= OPEN_UNTIL_MS;
@@ -45,7 +45,7 @@
 
 
   function sessionClosedMessage() {
-    return 'This ADM activity is open through Nov. 25, 2026, 11:59 PM (Asia/Manila). Use ?demo=1 to practice anytime.';
+    return 'This ADM activity is open through Dec. 8, 2026, 11:59 PM (Asia/Manila). Use ?demo=1 to practice anytime.';
   }
 
 
@@ -1473,7 +1473,7 @@ async function submitRecord(entry) {
     hint.className = 'note';
     hint.textContent = oa
       ? 'Your phone saved your place. You cannot restart from Level 1.'
-      : '1 try only · 5 levels × 20 items (100 total) · Leaderboard saves your best · ADM Activity · Nov. 25, 2026.';
+      : '1 try only · 5 levels × 20 items (100 total) · Leaderboard saves your best · ADM Activity · Dec. 8, 2026.';
     box.appendChild(hint);
   }
 

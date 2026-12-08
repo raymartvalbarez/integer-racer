@@ -301,8 +301,94 @@
     return { attemptsUsed: 0, bestTotal: 0, bestLevel: 0, attemptScores: [] };
   }
 
-  function keyOf(p) {
+  // Dec 8, 2026 retry (approved by Raymart): a learner whose saved record is from BEFORE Dec 8 (Manila) gets ONE fresh
+  // try on Dec 8, saved in a separate slot (key suffix -d1208, own phone-storage key). Old records are never edited
+  // or deleted. A learner who already has a Dec 8 record stays locked. The slot works only on Dec 8 (Manila);
+  // afterwards the normal 1-try rule on the original storage applies again.
+  const DEC8_SLOT = 'd1208';
+  const DEC8_START_MS = Date.parse('2026-12-08T00:00:00+08:00');
+  const DEC8_END_MS = Date.parse('2026-12-08T23:59:59.999+08:00');
+  function inDec8Window() {
+    var n = Date.now();
+    return n >= DEC8_START_MS && n <= DEC8_END_MS;
+  }
+  function baseKeyOf(p) {
     return norm(p.name) + '-g' + String(p.grade).replace(/\D/g, '');
+  }
+  function keyOf(p) {
+    return baseKeyOf(p) + (p && p.slot === DEC8_SLOT ? '-' + DEC8_SLOT : '');
+  }
+  async function resolveSlot() {
+    player.slot = '';
+    if (DEMO || !inDec8Window()) return;
+    try {
+      const r = await fetch(API + '/scores/' + baseKeyOf(player) + '?t=' + Date.now());
+      if (!r.ok) return;
+      const j = await r.json();
+      if (j && j.name && !j.error && !(Number(j.ts) >= DEC8_START_MS)) player.slot = DEC8_SLOT;
+    } catch (e) {}
+  }
+
+  // All-time total (Raymart, Dec 8): every attempt's score is added up across all rounds. Records stay as they are.
+  function nameKeyOf(e) {
+    return String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '') + '|' + String(e.grade || '').replace(/\D/g, '');
+  }
+  function attemptSum(e) {
+    var n = Math.max(1, Number(e.attempts) || 1), a = e.attemptScores;
+    if (n > 1 && Array.isArray(a) && a.length >= n) {
+      var s = 0;
+      a.slice(-n).forEach(function (x) { s += Number(x) || 0; });
+      return s;
+    }
+    return Number(e.total) || 0;
+  }
+  function sumAllTime(list) {
+    var seen = {}, by = {}, order = [];
+    list.slice().sort(function (a, b) { return (Number(a.ts) || 0) - (Number(b.ts) || 0); }).forEach(function (e) {
+      var k = nameKeyOf(e);
+      var id = k + '|' + (Number(e.ts) || '') + '|' + Number(e.total);
+      if (e.ts && seen[id]) return; // the same attempt listed twice
+      seen[id] = 1;
+      var c = by[k];
+      if (!c) { c = by[k] = Object.assign({}, e); c.total = 0; c.parts = []; c.bestLevel = 0; order.push(k); }
+      var part = attemptSum(e);
+      c.total += part; c.parts.push(part);
+      c.bestLevel = Math.max(c.bestLevel, Number(e.bestLevel) || 0);
+      c.name = e.name; c.section = e.section || c.section; c.ts = e.ts || c.ts;
+    });
+    return order.map(function (k) { return by[k]; });
+  }
+  let othersTotal = 0;
+  function totalShown() {
+    return othersTotal + Math.max(0, Number(progress.bestTotal) || 0);
+  }
+  async function loadOthersTotal() {
+    othersTotal = 0;
+    if (DEMO) return;
+    try {
+      const me = nameKeyOf(player);
+      const mine = 'scores/' + keyOf(player);
+      const urls = [API_EXPORT, PREV_API_EXPORT, PREV2_API_EXPORT, PREV3_API_EXPORT];
+      const seen = {};
+      for (var i = 0; i < urls.length; i++) {
+        try {
+          const r = await fetch(urls[i] + '?t=' + Date.now());
+          if (!r || !r.ok) continue;
+          const j = await r.json();
+          const bag = (j && j.entries) || {};
+          Object.keys(bag).forEach(function (path) {
+            const e = bag[path];
+            if (path.indexOf('scores/') !== 0 || !e || !e.name || nameKeyOf(e) !== me) return;
+            if (i === 0 && path === mine) return; // the current try is counted from progress
+            if (Number(e.total) > MAX_PLAUSIBLE) return;
+            const id = (Number(e.ts) || '') + '|' + Number(e.total);
+            if (e.ts && seen[id]) return;
+            seen[id] = 1;
+            othersTotal += attemptSum(e);
+          });
+        } catch (ignore) {}
+      }
+    } catch (e) {}
   }
   function norm(s) {
     return (
@@ -555,6 +641,7 @@ async function submitRecord(entry) {
         date: SESSION_ISO,
         admDate: SESSION_DATE,
         session: SESSION_KEY,
+        slot: player.slot || undefined,
       });
     }
     if (hasPending()) flushPending();
@@ -644,17 +731,7 @@ async function submitRecord(entry) {
     var tEl = document.getElementById('board-to');
     return { from: (fEl && fEl.value) || '', to: (tEl && tEl.value) || '' };
   }
-  function dedupeBest(list) {
-    // One row per learner when several rounds are merged: keep their best score.
-    var best = {};
-    list.forEach(function (e) {
-      var k = String(e.name || '').trim().toLowerCase().replace(/\s+/g, ' ') + '|' + String(e.grade || '');
-      var cur = best[k];
-      if (!cur || Number(e.total) > Number(cur.total) ||
-          (Number(e.total) === Number(cur.total) && (Number(e.ts) || 1e15) < (Number(cur.ts) || 1e15))) best[k] = e;
-    });
-    return Object.keys(best).map(function (k) { return best[k]; });
-  }
+  function dedupeBest(list) { return sumAllTime(list); } // all-time total per learner (sum of every attempt)
   function filterByDate(list, range) {
     if (!range || (!range.from && !range.to)) return list.slice();
     return list.filter(function (e) {
@@ -1322,13 +1399,14 @@ async function submitRecord(entry) {
         date: SESSION_ISO,
         admDate: SESSION_DATE,
         session: SESSION_KEY,
+        slot: player.slot || undefined,
     };
-    $('sum-sync').textContent = 'Saving best score…';
+    $('sum-sync').textContent = 'Saving your score…';
     setPending(entry);
     const ok = await submitWithRetry(entry);
     $('sum-sync').textContent = ok
-      ? 'Saved online — on the leaderboard. Your score: ' + progress.bestTotal + ' · Tries used: ' + progress.attemptsUsed + '/' + MAX_ATTEMPTS
-      : 'No internet — saved on this phone only. It will upload automatically when you are online (keep or reopen this page). Score: ' + progress.bestTotal + ' · Tries: ' + progress.attemptsUsed + '/' + MAX_ATTEMPTS;
+      ? 'Saved online — on the leaderboard. Your all-time total: ' + totalShown() + ' · Tries used: ' + progress.attemptsUsed + '/' + MAX_ATTEMPTS
+      : 'No internet — saved on this phone only. It will upload automatically when you are online (keep or reopen this page). All-time total: ' + totalShown() + ' · Tries: ' + progress.attemptsUsed + '/' + MAX_ATTEMPTS;
   }
 
   function paintSummaryButtons(canNext) {
@@ -1444,17 +1522,14 @@ async function submitRecord(entry) {
       ' · G' +
       player.grade +
       (player.section ? ' · ' + player.section : '') +
-      ' · Best: ' +
-      progress.bestTotal;
+      ' · Total: ' + totalShown();
     const box = $('level-btns');
     box.innerHTML = '';
     if (left <= 0) {
       const msg = document.createElement('div');
       msg.className = 'no-tries';
       msg.innerHTML =
-        '<strong>No tries left</strong><br>Your score: <b>' +
-        progress.bestTotal +
-        '</b>' +
+        '<strong>No tries left</strong><br>Your all-time total: <b>' + totalShown() + '</b>' +
         (progress.bestLevel ? ' (reached L' + progress.bestLevel + ')' : '') +
         '<br><span class="note" style="opacity:1;color:#b71c1c">' + boardNote() + '</span>';
       box.appendChild(msg);
@@ -1473,7 +1548,7 @@ async function submitRecord(entry) {
     hint.className = 'note';
     hint.textContent = oa
       ? 'Your phone saved your place. You cannot restart from Level 1.'
-      : '1 try only · 5 levels × 20 items (100 total) · Leaderboard saves your best · ADM Activity · Dec. 8, 2026.';
+      : '1 try only · 5 levels × 20 items (100 total) · Leaderboard adds up all your scores · ADM Activity · Dec. 8, 2026.';
     box.appendChild(hint);
   }
 
@@ -1492,6 +1567,7 @@ async function submitRecord(entry) {
       return;
     }
     player = { name, grade, section };
+    await resolveSlot();
     localStorage.setItem('ir-name', name);
     localStorage.setItem('ir-grade', grade);
     localStorage.setItem('ir-section', section);
@@ -1507,6 +1583,7 @@ async function submitRecord(entry) {
     mergeRemote(rec); afterRemote(rec);
     $('btn-play').disabled = false;
     $('btn-play').textContent = 'Continue';
+    await loadOthersTotal();
     paintLobby();
   };
 

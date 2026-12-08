@@ -113,7 +113,7 @@ td.lvl{font-weight:700;color:#81d4fa}
 </div>
 
 <div class="foot">
-  <span>Auto-refreshes every 18s · Dates are Asia/Manila · No answers shown · 1 try per learner</span>
+  <span>Ranked by all-time total of every attempt · Auto-refreshes every 18s · Dates are Asia/Manila · No answers shown · 1 try per learner</span>
   <a href="./">← Back to Integer Racer</a>
 </div>
 
@@ -185,16 +185,34 @@ td.lvl{font-weight:700;color:#81d4fa}
     var tEl = document.getElementById('board-to');
     return { from: (fEl && fEl.value) || '', to: (tEl && tEl.value) || '' };
   }
-  function dedupeBest(list) {
-    // One row per learner when several rounds are merged: keep their best score.
-    var best = {};
-    list.forEach(function (e) {
-      var k = String(e.name || '').trim().toLowerCase().replace(/\s+/g, ' ') + '|' + String(e.grade || '');
-      var cur = best[k];
-      if (!cur || Number(e.total) > Number(cur.total) ||
-          (Number(e.total) === Number(cur.total) && (Number(e.ts) || 1e15) < (Number(cur.ts) || 1e15))) best[k] = e;
+  // All-time total (Raymart, Dec 8): add up every attempt's score for the learner across all rounds and slots.
+  function nameKeyOf(e) {
+    return String(e.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '') + '|' + String(e.grade || '').replace(/\D/g, '');
+  }
+  function attemptSum(e) {
+    var n = Math.max(1, Number(e.attempts) || 1), a = e.attemptScores;
+    if (n > 1 && Array.isArray(a) && a.length >= n) {
+      var s = 0;
+      a.slice(-n).forEach(function (x) { s += Number(x) || 0; });
+      return s;
+    }
+    return Number(e.total) || 0;
+  }
+  function sumAllTime(list) {
+    var seen = {}, by = {}, order = [];
+    list.slice().sort(function (a, b) { return (Number(a.ts) || 0) - (Number(b.ts) || 0); }).forEach(function (e) {
+      var k = nameKeyOf(e);
+      var id = k + '|' + (Number(e.ts) || '') + '|' + Number(e.total);
+      if (e.ts && seen[id]) return; // the same attempt listed twice
+      seen[id] = 1;
+      var c = by[k];
+      if (!c) { c = by[k] = Object.assign({}, e); c.total = 0; c.parts = []; c.bestLevel = 0; order.push(k); }
+      var part = attemptSum(e);
+      c.total += part; c.parts.push(part);
+      c.bestLevel = Math.max(c.bestLevel, Number(e.bestLevel) || 0);
+      c.name = e.name; c.section = e.section || c.section; c.ts = e.ts || c.ts;
     });
-    return Object.keys(best).map(function (k) { return best[k]; });
+    return order.map(function (k) { return by[k]; });
   }
   function filterByDate(list, range) {
     if (!range || (!range.from && !range.to)) return list.slice();
@@ -287,13 +305,13 @@ td.lvl{font-weight:700;color:#81d4fa}
   function tableHtml(list, limit) {
     var rows = (limit && limit > 0) ? list.slice(0, limit) : list.slice();
     if (!rows.length) return '<div class="empty">No scores yet</div>';
-    var html = '<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Grade / Sec</th><th>Pts</th><th>Lvl</th></tr></thead><tbody>';
+    var html = '<div class="table-wrap"><table><thead><tr><th>#</th><th>Name</th><th>Grade / Sec</th><th>Total</th><th>Lvl</th></tr></thead><tbody>';
     rows.forEach(function (e, i) {
       var rank = i + 1;
       var cls = rank <= 3 ? ' class="r' + rank + '"' : '';
       var gs = 'G' + esc(e.grade) + (e.section ? ' · ' + esc(e.section) : '');
       html += '<tr' + cls + '><td class="rk">' + (MEDALS[rank] ? MEDALS[rank] + ' ' : '') + rank +
-        '</td><td>' + esc(e.name) + '</td><td>' + gs + '</td><td class="pts">' + Number(e.total) +
+        '</td><td title="' + esc((e.parts || []).join(' + ')) + '">' + esc(e.name) + '</td><td>' + gs + '</td><td class="pts">' + Number(e.total) +
         '</td><td class="lvl">L' + Number(e.bestLevel || 0) + '</td></tr>';
     });
     html += '</tbody></table></div>';
@@ -340,7 +358,7 @@ td.lvl{font-weight:700;color:#81d4fa}
       return;
     }
     var dateRange = currentDateRange();
-    var ranged = dedupeBest(filterByDate(entries, dateRange));
+    var ranged = sumAllTime(filterByDate(entries, dateRange));
     var undatedHidden = (!dateRange.from && !dateRange.to) ? 0 : countUndated(entries);
     var all = sortBoard(ranged);
     var g11 = sortBoard(filterGrade(ranged, '11'));
